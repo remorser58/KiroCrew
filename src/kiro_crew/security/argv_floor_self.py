@@ -16,8 +16,9 @@ readers of a flat command substitution (``_static_substitution_output``,
 above this module.
 ``kiro_crew.security.argv_floor`` serves every name defined here, and a patch through it
 reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads the shell reader,
-the inline-payload checks, the Windows by-name kill reader (``self_kill_windows``) and the
-shared name vocabulary below it, and imports no other part of the argv floor.
+the inline-payload checks, the Windows by-name kill reader (``self_kill_windows``), the
+shared name vocabulary, ``argv_floor_self_python`` and ``argv_rules`` below it, and imports
+no other part of the argv floor.
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ from .argv_floor_self_python import (  # noqa: F401  (served under these names f
     _import_rebinds_accepted_name,
     _python_body_is_data,
 )
+from .argv_rules import _kill_prefix_keeps_anchor
 from .inline_payload import (
     _INLINE_DYNAMIC_EXEC_RE,
     _decoded_b64_literal_sources,
@@ -876,25 +878,6 @@ def _echo_placements(text: str) -> "dict[int, str]":
 _RAW_ASSIGNMENT_RE = re.compile(r"([a-z_][a-z0-9_]*)=(.*)\Z")
 
 
-def _kill_prefix_keeps_anchor(words: "list[tuple[str, bool]]", word: "list[str]") -> bool:
-    """True when a glued substitution must NOT cost the word its kill anchor.
-
-    ``kill$(B)`` runs the program ``kill`` whenever B expands to NOTHING at
-    runtime -- ``$(:)``, ``$(true)``, any silent command -- which no static
-    scan can decide, so the anchor decision fails toward detection: a FIRST
-    word whose pre-glue prefix is exactly ``kill`` keeps its anchor
-    (bash-measured: ``kill$(:) $(pgrep -f <name>)`` kills).  Only the first
-    word, because the program position is what makes
-    the prefix a program: ``echo kill$(printf x) $(pgrep -f <name>)`` hands
-    every ``kill...`` word to echo as data, and eating the anchor there is
-    what keeps that spelling allowed.  The glued word's OWN body sits at the
-    anchor's index, inside the forward bound, so ``kill$(pgrep -f <name>)``
-    -- whose program is ``kill<pids>``, not ``kill`` -- still attributes
-    nothing from its glue.
-    """
-    return not words and _shell_normalizer._program_basename("".join(word)) == "kill"
-
-
 def _bare_kill_raw_bodies(source: str) -> "list[str]":
     """Substitution bodies inside a bare ``kill``'s own argv, read from the RAW text.
 
@@ -1189,6 +1172,9 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
     pattern); bare ``kill`` takes PIDs, reaching the product only via a
     substitution that resolves the name (``kill $(pgrep -f kirocrew)``, a pidfile,
     backticks) -- a ``kill <pid>`` that merely mentions a product path is not one.
+    A ``git grep`` pager that kills the product is a third, read from *raw_text*
+    (the command as submitted; *text_lower* when it is None) in the same
+    here-document view as the kill walks, and spanning the whole command.
     """
     # Perf short-circuit: both kill walks and the Windows check below re-run the
     # payload descent. A kill can only target the product if the gate's necessary
@@ -1196,24 +1182,32 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
     if not _self_floor_can_fire(text_lower):
         return None
     # A here-document body no program runs is data, as it is to the ssh, mint and
-    # subcommand floors: both kill walks read this view, so a ``*`` comment leader or a
-    # ``kill`` word in such a body is not a kill; the Windows check reads the text as
-    # written. The view is taken on the command as written (bash matches a closing tag
-    # by case) and declined under the mint floor's guard: a ``\r`` or a ``<<`` line ending
-    # in a backslash can make a body look unclosed and blank a command bash runs after it.
-    # A view that blanked nothing stays ``text_lower`` itself, so ``_locate`` still
-    # places a span exactly as it did.
+    # subcommand floors: both kill walks and the pager read (case kept) take this view,
+    # so a ``*`` comment leader, a ``kill`` word or a ``git grep`` in such a body is not
+    # a kill; the Windows check reads the text as written. The view is taken on the
+    # command as written (bash matches a closing tag by case) and declined under the mint
+    # floor's guard: a ``\r`` or a ``<<`` line ending in a backslash can make a body look
+    # unclosed and blank a command bash runs after it. A view that blanked nothing stays
+    # ``text_lower`` itself, so ``_locate`` still places a span exactly as it did.
     cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
     guarded = "\r" in text_lower or any(
         "<<" in line and line.endswith("\\") for line in text_lower.split("\n")
     )
     view = text_lower
+    pager_text = text_lower if raw_text is None else raw_text
     if cased is not None and not guarded:
-        blanked = _heredoc_data_view(cased).lower()
+        pager_text = _heredoc_data_view(cased)
+        blanked = pager_text.lower()
         if blanked != text_lower:
             view = blanked
 
     whole = (0, len(text_lower))
+    # A ``git grep`` pager is a command no argv position shows, read with the case kept
+    # and inert here-document bodies blanked.
+    from .argv_rules import _git_grep_pager_kills  # local: the facade serves every module name
+
+    if _git_grep_pager_kills(pager_text, _is_self_kill):
+        return whole
     # A located span is honest only where the matched token sits in the command
     # exactly as its resolved form reads. ANY normalization the floor applies
     # (quote/escape removal, parameter and command expansion, brace, tilde, glob,

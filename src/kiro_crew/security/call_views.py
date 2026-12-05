@@ -15,13 +15,16 @@ judges a corpus with the memo and without. A leaf, so every shell reader can imp
 The same call scope holds :func:`substitution_budget`: the characters the same-line
 variable assignment resolvers may add in one call. A call that spends it is refused
 (:func:`substitution_budget_spent`), so a reading kept after the budget ran out never
-decides an allow.
+decides an allow. A :func:`separate_call_scope` (the ``git grep`` pager read's walk of
+a text that is not all lower case, and its kill check's reads of the pagers) counts on
+a budget of its own, which only limits what those reads resolve.
 """
 
 from __future__ import annotations
 
+import contextlib
 import functools
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterator
 from contextvars import ContextVar
 from typing import Any, TypeVar, cast
 
@@ -75,7 +78,8 @@ def once_per_call(*, fresh: Callable[[Any], Any] | None = None) -> Callable[[_F]
 
 #: The characters the same-line variable substitutions of one gate call may add, over
 #: both assignment resolvers and every nested text: the size of the largest command the
-#: gate reads at all (``paths.MAX_SCANNABLE_COMMAND_CHARS``).
+#: gate reads at all (``paths.MAX_SCANNABLE_COMMAND_CHARS``). A separate call scope
+#: resolves on a budget of its own of the same size.
 SUBSTITUTION_BUDGET_CHARS = 20 * 1024
 _SUBSTITUTION_REFUSAL = (
     f"variable substitutions adding more than {SUBSTITUTION_BUDGET_CHARS} characters"
@@ -86,6 +90,8 @@ _SUBSTITUTION_NOTE = (
 )
 #: The budget's key in a call's views: an object no text or reader key equals.
 _BUDGET = object()
+#: The key of the call's separate scope (:func:`separate_call_scope`) in its views.
+_SCOPE = object()
 
 
 def _covered(added: int) -> bool:
@@ -114,6 +120,51 @@ def substitution_budget(key: Hashable) -> Callable[[int], bool]:
         return bool(state["spent"] <= SUBSTITUTION_BUDGET_CHARS)
 
     return charge
+
+
+class _ScopeViews(dict[Hashable, Any]):
+    """A call scope's memo over the call's: ``get``, ``setdefault``, ``in`` and ``[]``
+    read through to *base* for a key not written here, writes stay here, and the budget
+    is its own."""
+
+    def __init__(self, base: dict[Hashable, Any]) -> None:
+        super().__init__({_BUDGET: {"spent": 0, "seen": set()}})
+        self._base = base
+
+    def __missing__(self, key: Hashable) -> Any:
+        return self._base[key]
+
+    def __contains__(self, key: object) -> bool:
+        return super().__contains__(key) or key in self._base
+
+    def get(self, key: Hashable, default: Any = None) -> Any:
+        return self[key] if key in self else default
+
+    def setdefault(self, key: Hashable, default: Any = None) -> Any:
+        if key not in self:
+            self[key] = default
+        return self[key]
+
+
+@contextlib.contextmanager
+def separate_call_scope() -> Iterator[None]:
+    """Inside a gate call, the body runs in the call's one scope of its own: an overlay
+    on the call's memo (:class:`_ScopeViews`) kept for the rest of the call, so what a
+    body adds never reaches the call's own reads and a later body reuses it, and a
+    budget of its own: past it, a use the body resolves stays as written, and the call's
+    own budget is left as it was. Outside a call, or inside that scope, it does nothing."""
+    views = _CALL_VIEWS.get()
+    if views is None or isinstance(views, _ScopeViews):
+        yield
+        return
+    inner = dict.get(views, _SCOPE)
+    if inner is None:
+        inner = views[_SCOPE] = _ScopeViews(views)
+    scope = _CALL_VIEWS.set(inner)
+    try:
+        yield
+    finally:
+        _CALL_VIEWS.reset(scope)
 
 
 def substitution_budget_spent() -> bool:

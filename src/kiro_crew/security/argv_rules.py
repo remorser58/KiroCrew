@@ -18,16 +18,23 @@ Each rule keeps its catalog row, so the row's toggle and its SEL ``rule_id``
 are unchanged; only its pattern stops being run as a regex
 (:data:`ARGV_RULE_PATTERNS`, stripped from the regex tier like the git-publish
 rows).
+
+The module also holds two readers the self-kill floor (``argv_floor_self``) uses,
+in their own section below: the bare-``kill`` anchor rule for a glued
+substitution, and the pager a ``git grep`` names on its own command line.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from contextvars import ContextVar
 
 from ..trust_patterns import ENV_ASSIGNMENT_RE
 from . import rm_floor as _rm
+from . import shell_commands as _shell_commands
 from . import shell_normalizer as _shell
+from .call_views import SUBSTITUTION_BUDGET_CHARS, separate_call_scope
 from .denied_rules import _SHELL_TITLE_PREFIX, BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
 from .shell_normalizer import _strip_win_program_suffix
 
@@ -897,3 +904,697 @@ def argv_rule_hit(command: str, enabled_patterns: "set[str] | frozenset[str]") -
         if any(p == program and test(p, args) for p, args in commands):
             return rule_id
     return None
+
+
+# ── Readers the self-kill floor (``argv_floor_self``) uses ──
+# The bare-``kill`` anchor rule for a glued substitution, and the ``git grep`` pager
+# read; :func:`_git_grep_pager_commands` gives its scope.
+
+
+def _kill_prefix_keeps_anchor(words: "list[tuple[str, bool]]", word: "list[str]") -> bool:
+    """True when a glued substitution must NOT cost the word its kill anchor.
+
+    ``kill$(B)`` runs the program ``kill`` whenever B expands to NOTHING at
+    runtime -- ``$(:)``, ``$(true)``, any silent command -- which no static
+    scan can decide, so the anchor decision fails toward detection: a FIRST
+    word whose pre-glue prefix is exactly ``kill`` keeps its anchor
+    (bash-measured: ``kill$(:) $(pgrep -f <name>)`` kills).  Only the first
+    word, because the program position is what makes
+    the prefix a program: ``echo kill$(printf x) $(pgrep -f <name>)`` hands
+    every ``kill...`` word to echo as data, and eating the anchor there is
+    what keeps that spelling allowed.  The glued word's OWN body sits at the
+    anchor's index, inside the forward bound, so ``kill$(pgrep -f <name>)``
+    -- whose program is ``kill<pids>``, not ``kill`` -- still attributes
+    nothing from its glue.
+    """
+    return not words and _shell._program_basename("".join(word)) == "kill"
+
+
+#: git's global options (before the subcommand) whose value is the NEXT word, so that
+#: word is skipped rather than read as the subcommand.
+_GIT_GLOBAL_VALUE_OPTIONS = frozenset(
+    {
+        *("-C", "-c", "--git-dir", "--work-tree", "--namespace"),
+        *("--super-prefix", "--config-env", "--attr-source", "--shallow-file"),
+    }
+)
+#: git's global options that, written bare, print or show something and exit
+#: without running the subcommand after them.
+_GIT_GLOBAL_EXIT_OPTIONS = frozenset({"--exec-path", "--version", "--help", "-v", "-h"})
+#: The words git reads as boolean false (case-insensitive, matched whole; an empty
+#: value too) and as boolean true. Any other value is read as a number, if it is one.
+_GIT_FALSE = frozenset({"false", "no", "off", ""})
+_GIT_TRUE = frozenset({"true", "yes", "on"})
+#: The unit suffixes git's number parser takes (case-insensitive), as multipliers.
+_GIT_UNITS = {"": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30}
+
+
+def _git_bool(value: str) -> "bool | None":
+    """git's ``git_parse_maybe_bool`` reading of *value*: a boolean word, else a
+    number (non-zero is true), else None (git then reads the value as a command).
+    """
+    folded = value.lower()
+    if folded in _GIT_FALSE or folded in _GIT_TRUE:
+        return folded in _GIT_TRUE
+    number = _git_int(folded)
+    return None if number is None else number != 0
+
+
+def _git_int(value: str) -> "int | None":
+    """*value* as ``git_parse_int`` reads it, else None (git refuses it).
+
+    ``strtoimax`` with base 0 (leading whitespace, a sign, ``0x`` hex or a
+    leading-zero octal), then an optional ``k`` / ``m`` / ``g`` unit, within ``int``
+    range, all case-insensitive. A number with more than 20 significant digits is
+    out of that range in any base, so it is never converted.
+    """
+    text = value.lower().lstrip(" \t\n\v\f\r")
+    sign = -1 if text[:1] == "-" else 1
+    if text[:1] in ("+", "-"):
+        text = text[1:]
+    if text[:2] == "0x" and text[2:3] and text[2] in "0123456789abcdef":
+        base, digits_at, allowed = 16, 2, "0123456789abcdef"
+    else:
+        base, digits_at = (8, 0) if text[:1] == "0" else (10, 0)
+        allowed = "01234567" if base == 8 else "0123456789"
+    end = digits_at
+    while end < len(text) and text[end] in allowed:
+        end += 1
+    digits = text[digits_at:end]
+    factor = _GIT_UNITS.get(text[end:])
+    if not digits or factor is None or len(digits.lstrip("0")) > 20:
+        return None
+    number = sign * int(digits, base) * factor
+    return number if -(1 << 31) <= number < (1 << 31) else None
+
+
+#: ``git grep`` short options that take a VALUE (``builtin/grep.c``): a pattern (``-e``), a file
+#: (``-f``), a count (``-m``) or a context size (``-A``/``-B``/``-C``). In a cluster the rest
+#: of the word is that value, else it is the next word, so either way it is never a pager.
+#: Case-sensitive: ``-E`` and ``-F`` are flags that take none.
+_GIT_GREP_VALUE_SHORT = frozenset("efmABC")
+#: The long options of the same kind. git also accepts a unique prefix of a long
+#: name, so a word is matched as a prefix of one of these.
+_GIT_GREP_VALUE_LONG = (
+    "--regexp",
+    "--file",
+    "--max-count",
+    "--max-depth",
+    "--threads",
+    "--context",
+    "--after-context",
+    "--before-context",
+)
+#: The other ``git grep`` long options that begin ``--o``. git takes a long option's
+#: unique prefix only, so a prefix shared with one of these (``--o``) is ambiguous and
+#: git refuses the command instead of running a pager.
+_GIT_GREP_OPEN_RIVALS = ("--or", "--only-matching")
+#: The ``git grep`` flags that decide whether grep reaches its pager, as ``(name, shortest
+#: prefix git 2.50.1 takes for it, role)``; ``--no-max-count`` sets the count to 0.
+_GIT_GREP_PAGING_FLAGS = (
+    ("--quiet", len("--q"), "quiet"),
+    ("--no-quiet", len("--no-q"), "no_quiet"),
+    ("--cached", len("--ca"), "cached"),
+    ("--no-cached", len("--no-ca"), "no_cached"),
+    ("--no-max-count", len("--no-m"), "max"),
+)
+#: What a backslash escapes inside double quotes; before any other it is a literal backslash.
+_DOUBLE_QUOTE_ESCAPES = frozenset('$`"\\\n')
+
+
+def _grep_arg_pager(word: str) -> "tuple[str, str, bool]":
+    """How ``git grep`` parses *word*, as submitted: ``(role, value, quiet)``.
+
+    Roles: ``pager`` with the command git would run as its pager (``""`` for a bare ``-O``,
+    which asks for the default pager); ``no_pager`` for ``--no-open-files-in-pager`` (or a
+    prefix git takes for it, from ``--no-op``), which clears an earlier ``-O``; ``max`` with the
+    ``-m`` / ``--max-count`` value (``--no-max-count`` sets it to ``0``) and ``max_next`` when
+    that value is the next word; ``no_quiet``, ``cached`` and ``no_cached`` for those flags;
+    ``skip_next`` when *word* is another option whose value is the FOLLOWING word (so that word
+    is never read as a pager); ``plain`` otherwise. *quiet* is true when *word* sets ``-q`` /
+    ``--quiet``. Only ``-O`` / ``--open-files-in-pager`` carry a pager, and always GLUED to the
+    option, so a pager is never a separate word. A short cluster is walked one letter at a time,
+    the way git's parse-options walks it: ``O`` is the pager only before the first letter that
+    takes a value, since everything after that letter is its value. A long name is matched by
+    the shortest prefix git 2.50.1 takes for it.
+    """
+    if word.startswith("--"):
+        name, _sep, value = word.partition("=")
+        if not _sep and len(name) >= len("--no-op") and "--no-open-files-in-pager".startswith(name):
+            return ("no_pager", "", False)
+        if (
+            len(name) > 2
+            and "--open-files-in-pager".startswith(name)
+            and not any(rival.startswith(name) for rival in _GIT_GREP_OPEN_RIVALS)
+        ):
+            return ("pager", value, False)
+        if len(name) >= len("--max-c") and "--max-count".startswith(name):
+            return ("max", value, False) if _sep else ("max_next", "", False)
+        if not _sep:
+            for flag, shortest, role in _GIT_GREP_PAGING_FLAGS:
+                if len(name) >= shortest and flag.startswith(name):
+                    return (role, "0" if role == "max" else "", role == "quiet")
+        if not _sep and len(name) > 2 and any(o.startswith(name) for o in _GIT_GREP_VALUE_LONG):
+            return ("skip_next", "", False)
+        return ("plain", "", False)
+    quiet = False
+    if word.startswith("-") and len(word) > 1:
+        j = 1
+        while j < len(word) and word[j].isascii() and word[j].isalnum():
+            letter, rest = word[j], word[j + 1 :]
+            if letter == "O":
+                return ("pager", rest, quiet)
+            if letter == "m":
+                return ("max", rest, quiet) if rest else ("max_next", "", quiet)
+            if letter in _GIT_GREP_VALUE_SHORT:
+                return ("plain" if rest else "skip_next", "", quiet)
+            quiet = quiet or letter == "q"
+            j += 1
+    return ("plain", "", quiet)
+
+
+def _scan_grep_args(args: "list[str]") -> "tuple[str | None, bool, bool]":
+    """What a ``git grep`` does about a pager from its own arguments *args*.
+
+    Returns ``(pager, quiet, stops)``: the ``-O`` value (``None`` with no ``-O``), whether
+    ``-q`` is set, and whether grep exits before it reaches any pager of its own. Each argument
+    is a word already expanded from any literal array the same line set, so every word is read
+    the same way: a value-taking option's value is skipped, so ``-e '-O<cmd>'`` reads
+    ``-O<cmd>`` as a pattern, not a pager. The LAST ``-O`` wins, as in git, so
+    ``-O<kill> -Ocat`` runs only ``cat``, and a real ``--no-open-files-in-pager`` clears it. The
+    last ``-q`` / ``--no-quiet``, ``--cached`` / ``--no-cached`` and max count win too.
+
+    grep stops before its pager (``builtin/grep.c``) when the max count git reads is
+    0, when ``--cached`` comes with an ``-O`` (git dies), and when a word starting
+    with ``-`` follows the first non-option word before any ``--`` (git dies: an
+    option must come before non-option arguments).
+
+    Option parsing stops where git's ``parse-options`` stops for ``git grep``: at
+    ``--``, at ``--end-of-options``, and at the first non-option word, a lone ``-``
+    included. The bare words ``(`` and ``)`` are options to git (grep's pattern
+    grouping, declared without a dash), so parsing goes on past them. A word after
+    ``--`` (``git grep -e x -- <file> -O'<cmd>'``) is a path to git, never a pager.
+    """
+    pager: "str | None" = None
+    quiet = cached = dies = False
+    count = ""
+    pending = ""
+    for index, arg in enumerate(args):
+        if pending:
+            count = arg if pending == "max_next" else count
+            pending = ""
+            continue
+        if arg in ("(", ")"):
+            continue  # grep's dash-less grouping options; git parses on
+        if arg in ("-", "--", "--end-of-options") or not arg.startswith("-"):
+            if arg != "--":
+                rest = args[index + 1 :]
+                rest = rest[: rest.index("--")] if "--" in rest else rest
+                # After --end-of-options the next word is the first non-option.
+                rest = rest[1:] if arg == "--end-of-options" else rest
+                dies = any(word.startswith("-") for word in rest)
+            break  # git parses no option (so no pager) at or after this word
+        role, value, sets_quiet = _grep_arg_pager(arg)
+        quiet = (quiet or sets_quiet) and role != "no_quiet"
+        if role in ("skip_next", "max_next"):
+            pending = role
+        elif role in ("pager", "no_pager"):
+            pager = value if role == "pager" else None
+        elif role == "max":
+            count = value
+        elif role in ("cached", "no_cached"):
+            cached = role == "cached"
+    stops = dies or _git_int(count) == 0 or (cached and pager is not None)
+    return pager, quiet, stops
+
+
+def _quotes_nothing(word: "_shell_commands.ShellWord") -> bool:
+    """Whether *word* has an empty quoted string (``''`` / ``""``), which keeps it a word."""
+    steps = [step for step in word.steps if not (len(step.text) == 2 and step.char == "\n")]
+    return any(
+        a.char == b.char and a.char in "'\"" and a.active and a.state in (1, 2) and b.state == 0
+        for a, b in zip(steps, steps[1:])
+    )
+
+
+def _continuation(word: "_shell_commands.ShellWord") -> bool:
+    """Whether *word* is only backslash-newline pairs, which bash removes."""
+    return all(len(step.text) == 2 and step.char == "\n" for step in word.steps)
+
+
+def _shell_word(word: "_shell_commands.ShellWord") -> "tuple[str, list[int]]":
+    """The text the shell passes for *word*, with each character's quoting.
+
+    Quote syntax (an opening or closing quote) is removed, an escape pair gives the escaped
+    character (a backslash-newline gives nothing, and inside double quotes a backslash before
+    any other character stays), all as the shared quote machine marked the steps. The quoting is
+    0 unquoted, 1 literal (single-quoted or escaped), 2 double-quoted.
+    """
+    chars: "list[str]" = []
+    quoting: "list[int]" = []
+    for step in word.steps:
+        if len(step.text) == 2:
+            if step.char == "\n":
+                continue
+            kept = (
+                step.text
+                if step.state == 2 and step.char not in _DOUBLE_QUOTE_ESCAPES
+                else step.char
+            )
+            chars.append(kept)
+            quoting.extend([1] * len(kept))
+        elif step.char in "'\"" and (step.active or step.state == 0):
+            continue
+        else:
+            chars.append(step.char)
+            quoting.append(step.state)
+    return "".join(chars), quoting
+
+
+def _git_config_value(setting: str) -> "tuple[str, bool, str]":
+    """``(key folded, has a value, value)`` of one ``key=value`` config setting."""
+    key, has_value, value = setting.partition("=")
+    return key.lower(), bool(has_value), value
+
+
+def _is_assignment(word: str) -> bool:
+    """True if *word* is a shell ``NAME=value`` / ``NAME+=value`` assignment word."""
+    return _assignment_parts(word) is not None
+
+
+def _assignment_parts(word: str) -> "tuple[str, bool, str] | None":
+    """``(name, appends, value)`` of a shell ``NAME=value`` / ``NAME+=value`` word, else None.
+
+    An array opener (``a=(`` / ``a+=(``) arrives as ``a=`` / ``a+=`` with an empty value. A
+    subscripted word (``a[3]=x``) gives None; see :func:`_subscript_assignment_name`.
+    """
+    head, has_value, value = word.partition("=")
+    if not has_value:
+        return None
+    appends = head.endswith("+")
+    if appends:
+        head = head[:-1]
+    if not head or not head.isascii() or head[0].isdigit():
+        return None
+    if not head.replace("_", "a").isalnum():
+        return None
+    return head, appends, value
+
+
+def _subscript_assignment_name(word: str) -> "str | None":
+    """The array name of a ``name[subscript]=`` / ``name[subscript]+=`` write, else None.
+
+    The caller drops such an array, so it then reads as unset (see :func:`_expand_word`).
+    """
+    if "=" not in word:
+        return None
+    head = word.partition("=")[0]
+    if head.endswith("+"):
+        head = head[:-1]
+    if not (head.endswith("]") and "[" in head):
+        return None
+    name = head.split("[", 1)[0]
+    if not name or not name.isascii() or name[0].isdigit() or not name.replace("_", "a").isalnum():
+        return None
+    return name
+
+
+def _name_end(value: str, at: int, quoting: "list[int]") -> int:
+    """The end of the shell variable name that starts at *at* (``at`` when none),
+    which ends where the quoting changes, as bash ends it at a closing quote."""
+    end = at
+    while (
+        end < len(value)
+        and quoting[end] == quoting[at]
+        and (value[end] == "_" or (value[end].isascii() and value[end].isalnum()))
+    ):
+        end += 1
+    if end > at and value[at].isdigit():
+        return at
+    return end
+
+
+def _array_refs(value: str, quoting: "list[int]") -> "list[tuple[int, int, str, int | str]]":
+    """``(start, end, name, selector)`` of each variable reference in *value* that bash expands
+    (not single-quoted or escaped): ``$a`` and ``${a}`` select element 0, ``${a[N]}`` element N
+    (a plain decimal or octal subscript), ``${a[@]}`` / ``${a[*]}`` every element. One pass."""
+    refs: "list[tuple[int, int, str, int | str]]" = []
+    i = 0
+    while i < len(value):
+        if value[i] != "$" or quoting[i] == 1:
+            i += 1
+            continue
+        if value[i + 1 : i + 2] != "{":
+            end = _name_end(value, i + 1, quoting)
+            if end > i + 1:
+                refs.append((i, end, value[i + 1 : end], 0))
+                i = end
+            else:
+                i += 1
+            continue
+        end = _name_end(value, i + 2, quoting)
+        name = value[i + 2 : end]
+        selector: "int | str" = 0
+        if end < len(value) and value[end] == "[":
+            close = end + 1
+            while close < len(value) and value[close].isascii() and value[close].isalnum():
+                close += 1
+            subscript = value[end + 1 : close]
+            if not subscript and value[close : close + 1] in ("@", "*"):
+                subscript = value[close]
+                close += 1
+            # Only a plain number of at most 18 digits is read, decimal or (with a
+            # leading zero, as bash reads it) octal, so it fits bash's 64-bit
+            # arithmetic and converting it is cheap. Any other subscript is left as typed.
+            octal = subscript.startswith("0")
+            if subscript in ("@", "*"):
+                index: "int | str | None" = subscript
+            elif (
+                0 < len(subscript) <= 18
+                and subscript.isascii()
+                and subscript.isdigit()
+                and not (octal and ("8" in subscript or "9" in subscript))
+            ):
+                index = int(subscript, 8 if octal else 10)
+            else:
+                index = None
+            if index is None or value[close : close + 1] != "]":
+                i += 1
+                continue
+            selector = index
+            end = close + 1
+        if name and value[end : end + 1] == "}":
+            refs.append((i, end + 1, name, selector))
+            i = end + 1
+        else:
+            i += 1
+    return refs
+
+
+def _selected(array: "list[str]", selector: "int | str", state: int) -> "tuple[list[str], int]":
+    """The words reference ``${name[selector]}`` gives from the literal *array*,
+    quoted per *state* (0 unquoted, 2 double-quoted, 3 unquoted in an assignment, not
+    split), and their cost: each element selected counts its length plus one."""
+    if selector in ("@", "*"):
+        values = list(array)
+    else:
+        index = int(selector)
+        values = [array[index]] if 0 <= index < len(array) else [""]
+    cost = sum(len(value) + 1 for value in values)
+    if state == 0:  # split on the default IFS: space, tab and newline only
+        spaced = (value.replace("\t", " ").replace("\n", " ") for value in values)
+        return [part for value in spaced for part in value.split(" ") if part], cost
+    if selector == "*":
+        return [" ".join(values)], cost
+    return values, cost
+
+
+def _expand_word(
+    value: str, quoting: "list[int]", arrays: "dict[str, list[str]]", room: int, null: bool = False
+) -> "tuple[list[str], int] | None":
+    """The words bash makes of *value* by expanding the literal array references it
+    names, with their cost, or None once that cost would pass *room*.
+
+    An array this read did not see expands as an unset one: ``"$a"`` to one empty
+    word, ``"${a[@]}"`` and an unquoted ``$a`` to none. A word whose every part makes
+    no word is dropped, unless it has an empty quoted string (*null*), as in bash.
+    The cost is the literal characters plus each selected element's length plus one
+    (see :func:`_selected`). None means the expansion is not read (the caller reads
+    it as no word); *room*, what is left of the text's length, keeps the read's work
+    in step with that text however often it repeats an array.
+    """
+    refs = _array_refs(value, quoting)
+    if not refs:
+        return [value], 0
+    words = [""]
+    size = 0
+    at = 0
+    kept = null  # a literal character, an expanded word or ``""``: the word is kept
+    for start, end, name, selector in refs:
+        elements, cost = _selected(arrays.get(name, []), selector, quoting[start])
+        size += start - at + cost
+        if size > room:
+            return None
+        kept = kept or start > at or bool(elements)
+        words[-1] += value[at:start]
+        if elements:
+            words[-1] += elements[0]
+            words.extend(elements[1:])
+        at = end
+    words[-1] += value[at:]
+    return (words if kept or at < len(value) else []), size + len(value) - at
+
+
+def _git_grep_invocation_pagers(
+    words: "list[tuple[str, list[int], bool]]", arrays: "dict[str, list[str]]", room: int
+) -> "tuple[list[str] | None, int]":
+    """The pager commands one simple command's ``git grep`` can run (``None`` when it is
+    no ``git grep``), and the *room* left.
+
+    Every word is expanded once (see :func:`_expand_word`), each assignment before the
+    command name into one word, as bash does not split its value; a word that keeps
+    command position (``then``, ``!``, ``{``, ``time`` and its ``-p`` / ``--`` ...) does
+    not end that run. *room* is what the array expansions of every command in the text
+    read may still cost (the text's length to start with), or -1 once one went past
+    it. Past it, a word with an array reference is read as typed, and as no word among
+    grep's arguments.
+    """
+    sub: "list[str]" = []
+    unexpanded: "set[int]" = set()  # where in *sub* a word past *room* is kept as typed
+    prefix = True  # still in the assignments before the command name
+    timing: "tuple[str, ...]" = ()  # what bash's ``time`` still takes here: ``-p``, ``--``
+    lead = 0  # how many of *sub* are that run's words, one each
+    for value, quoting, null in words:
+        keeps = value in _shell._KEEPS_COMMAND_POSITION or value in timing
+        prefix = prefix and (_is_assignment(value) or keeps)
+        lead += prefix
+        if prefix:  # bash does not split an assignment's value: unquoted is then 3
+            quoting = [state or 3 for state in quoting]
+        if value == "time":
+            timing = ("-p", "--")
+        else:
+            timing = ("--",) if value == "-p" and "-p" in timing else ()
+        past = room < 0 and bool(_array_refs(value, quoting))
+        made = None if past else _expand_word(value, quoting, arrays, room, null)
+        if made is None:  # past the room: this and every later expansion is not built
+            room = -1
+            unexpanded.add(len(sub))
+            sub.append(value)
+            continue
+        room -= made[1]
+        sub.extend([" ".join(made[0])] if prefix else made[0])
+    folded = [value.lower() for value in sub]
+    # The program is found on folded words, as a case-insensitive filesystem runs
+    # ``GIT`` or ``SUDO``; a wrapper's options are read as typed (``sudo -H``).
+    # ``NAME+=value`` assigns as ``NAME=value`` does, so the search steps over it too.
+    plain = [word.replace("+=", "=", 1) if _is_assignment(word) else word for word in folded]
+    index = _program_index(plain, sub)
+    if index is None or _strip_win_program_suffix(_shell._program_basename(folded[index])) != "git":
+        return None, room
+    i = index + 1
+    # Every assignment before ``git`` is in its environment, whether it leads the
+    # command or follows ``env`` or ``sudo``. A leading ``NAME+=`` appends to the
+    # line's value; after a wrapper it sets a variable named ``NAME+``.
+    env: "dict[str, str]" = {}
+    for k, word in enumerate(sub[:index]):
+        part = _assignment_parts(word)
+        if part is not None and not (part[1] and k >= lead):
+            name, appends, assigned = part
+            before = env.get(name, (arrays.get(name) or [""])[0]) if appends else ""
+            env[name] = before + assigned
+    settings: "list[str]" = []
+    paging = ""  # the last of -P / --no-pager ("off") and -p / --paginate ("on")
+    is_grep = False
+    while i < len(sub):
+        token = sub[i]
+        if token in _GIT_GLOBAL_EXIT_OPTIONS:
+            return None, room  # git runs ``version`` / ``help`` or prints a path, never grep
+        if token in ("-P", "--no-pager", "-p", "--paginate"):
+            # ``-P`` makes git set ``GIT_PAGER=cat``; ``-p`` pages whatever ``pager.grep`` says.
+            paging = "off" if token in ("-P", "--no-pager") else "on"
+        elif token in _GIT_GLOBAL_VALUE_OPTIONS:
+            if i + 1 < len(sub) and token == "-c":
+                settings.append(sub[i + 1])
+            i += 1  # its value is the next word, never the subcommand or a pager
+        elif not token.startswith("-"):
+            is_grep = token == "grep"  # a subcommand: ``grep`` or another
+            i += 1
+            break
+        i += 1
+    if not is_grep:
+        return None, room
+    core_pager: "str | None" = None  # the last one wins, as in git
+    want: "bool | None" = None  # the last ``pager.grep``: a boolean, or True for a command
+    grep_pager: "str | None" = None  # the last ``pager.grep`` command
+    for setting in settings:
+        key, has_value, value = _git_config_value(setting)
+        if key == "core.pager":
+            core_pager = value
+        elif key == "pager.grep":
+            # As in git's ``pager_command_config``, a boolean sets ``want``: a prior command stays.
+            boolean = _git_bool(value) if has_value else True
+            want = boolean is not False
+            grep_pager = value if boolean is None else grep_pager
+    # git itself starts the pager before grep runs (so -q, a zero max count or an
+    # exit cannot stop it) under -p or a true ``want``; a false ``want`` turns grep's
+    # paging off. ``pager.grep`` is read only when no -p / -P said otherwise.
+    grep_paged, git_pages = paging != "off", paging == "on"
+    if paging:
+        grep_pager = None
+    elif want is not None:
+        grep_paged = git_pages = want
+    # git's ``git_pager``: the first of GIT_PAGER, a ``pager.grep`` command, core.pager, PAGER.
+    if "GIT_PAGER" in env:
+        default_pager = env["GIT_PAGER"]
+    elif grep_pager is not None:
+        default_pager = grep_pager
+    elif core_pager is not None:
+        default_pager = core_pager
+    else:
+        default_pager = env.get("PAGER", "")
+    args = [word for k, word in enumerate(sub[i:], i) if k not in unexpanded]
+    last, quiet, stops = _scan_grep_args(args)
+    pagers: "dict[str, None]" = {}
+    explicit = not stops and last is not None and bool(last.strip())
+    if explicit:  # ``-O<cmd>`` is grep's own pager; git may still start one first.
+        pagers[str(last)] = None
+    if grep_paged and (git_pages or not (explicit or stops or (last is None and quiet))):
+        # A bare ``-O`` uses the default pager even under -q; no ``-O`` skips it under -q.
+        pagers[default_pager] = None
+    return [pager for pager in pagers if pager.strip()], room
+
+
+def _unquoted_probe(text: str) -> str:
+    """*text* folded, with quotes, backslashes, line continuations and empty backquote
+    pairs dropped as bash drops them (``g''it`` runs ``git``), for the "no ``git``
+    here" shortcut, which a text with a ``$`` never takes. Dropping more than bash
+    would only lets more texts through to the full read."""
+    probe = text.replace("\\\n", "")
+    for drop in ("``", "'", '"', "\\"):
+        probe = probe.replace(drop, "")
+    return probe.lower()
+
+
+def _git_grep_pager_commands(source: str, find: bool = False) -> "list[str]":
+    """The pager commands every ``git grep`` in *source* can run, for the kill check;
+    with *find*, ``["grep"]`` once it holds a typed ``grep`` or a command that is a ``git grep``.
+
+    ``git grep`` runs its pager on the matching files, so a pager that kills the
+    product is a self-kill no argv position shows. Parsed the way git parses it, one
+    invocation at a time and only from what that simple command line itself shows:
+
+    * the last ``-O`` / ``--open-files-in-pager=`` among grep's own arguments;
+    * unless paging is off (``-P`` / ``--no-pager``, or a false ``pager.grep``
+      without ``-p``), the ``GIT_PAGER=`` / ``PAGER=`` assignments before ``git``,
+      the last ``core.pager`` git reads from a ``-c`` on the same command, and the
+      last ``pager.grep`` command there without ``-p`` (the last ``pager.grep``
+      value decides whether grep pages);
+    * none of grep's own when grep exits first or skips it (``-q`` without ``-O``,
+      see :func:`_scan_grep_args`), unless git itself pages under ``-p`` or a true
+      or command ``pager.grep``.
+
+    Each literal array reference in every word is expanded from the arrays the
+    text's earlier commands set (last assignment wins). A ``$name`` / ``${name}`` /
+    ``${name[N]}`` (a plain number) / ``${name[@]}`` / ``${name[*]}`` reference the
+    text does not set expands as an unset one; any other expansion is read as typed.
+    The words come from the shared reader (:func:`shell_commands.read_commands`)
+    after ``$'...'`` is decoded as every floor decodes it, so a quoted ``;`` or
+    ``|`` does not cut one ``git grep`` in two. Each distinct command is returned once.
+    """
+    commands: "dict[str, None]" = {}
+    text = _shell._decode_shell_quoted_literals(source)
+    if find and "grep" in _unquoted_probe(text):
+        return ["grep"]
+    if "git" not in _unquoted_probe(text) and "$" not in text:
+        return []  # no ``git`` word can be read from it
+    arrays: "dict[str, list[str]]" = {}
+    opener: "tuple[str, bool] | None" = None
+    room = len(text)
+    for command in _shell_commands.read_commands(text, heredocs=True):
+        # A word that is only line continuations is no word: bash drops it.
+        words = [
+            (*_shell_word(word), _quotes_nothing(word))
+            for word in command.argv
+            if not _continuation(word)
+        ]
+        sub = [value for value, _quoting, _null in words]
+        if opener is not None:
+            # The elements of ``name=( ... )``: the reader ends the opener at ``(``,
+            # each line of the list at its newline and the list at ``)``.
+            name, appends = opener
+            arrays[name] = (arrays.get(name, []) if appends else []) + sub
+            opener = (name, True) if command.separator == "\n" else None
+            continue
+        if sub[:1] == ["unset"] and "-f" not in sub:
+            for name in sub[1:]:
+                arrays.pop(name, None)  # bash unsets it, so it expands to nothing
+            continue
+        parts = [_assignment_parts(word) for word in sub]
+        drops = [_subscript_assignment_name(word) for word in sub]
+        if sub and all(p is not None or d is not None for p, d in zip(parts, drops)):
+            # A command of only assignment words: apply the simple ones (a scalar
+            # sets element 0, ``a=(`` opens a literal array), and drop any array a
+            # subscript write touches, so it then reads as unset.
+            for index, (part, drop) in enumerate(zip(parts, drops)):
+                if part is None:
+                    arrays.pop(drop or "", None)  # set: the guard above holds for each word
+                    continue
+                name, appends, pvalue = part
+                if index == len(parts) - 1 and command.separator == "(" and not pvalue:
+                    opener = (name, appends)
+                else:
+                    old = arrays.get(name) or [""]  # a scalar write sets element 0 only
+                    arrays[name] = [(old[0] if appends else "") + pvalue] + old[1:]
+            continue
+        pagers, room = _git_grep_invocation_pagers(words, arrays, room)
+        if find and pagers is not None:
+            return ["grep"]
+        for pager in pagers or ():
+            commands[pager] = None
+    return list(commands)
+
+
+#: The outermost pager read's pagers, a set of them, and the characters left for nested reads.
+_IN_PAGER_CHECK: "ContextVar[tuple[list[str], set[str], list[int]] | None]"
+_IN_PAGER_CHECK = ContextVar("in_git_grep_pager_check", default=None)
+
+
+def _git_grep_pager_kills(submitted: str, is_kill: "Callable[..., bool]") -> bool:
+    """True if a ``git grep`` in *submitted* names a pager *is_kill* reads as a kill.
+
+    *submitted* is the text ``_self_kill_span`` hands it (see there). The shared payload walk
+    unwraps a wrapping shell (``bash -c``) as written. A text that is not all lower case is
+    walked again with case kept if its lower-cased walk holds a typed ``grep`` or a ``git grep``,
+    or it holds a ``\\U`` or two lines that differ only in case once end blanks are dropped
+    (lower-cased, ``\\U`` reads fewer hex digits, and a here-document can end at a line that only
+    matches its tag lower-cased). That walk and the kill check's reads of the pagers run in the
+    call's :func:`separate_call_scope`, on its budget. Each pager is asked about once, as
+    ``is_kill(pager.lower(), raw_text=pager)`` with :data:`_IN_PAGER_CHECK` set: a read made then
+    charges its text to the characters left (``SUBSTITUTION_BUDGET_CHARS`` to start) and, while
+    they cover it, adds its own pagers to that list, each once. Such a read answers False.
+    """
+    check = _IN_PAGER_CHECK.get()
+    if check is not None:
+        if len(submitted) > check[2][0]:
+            return False
+        check[2][0] -= len(submitted)
+    frames = _shell._shell_payload_walk(submitted.lower())
+    if submitted != submitted.lower():
+        lines = {line.strip() for line in submitted.splitlines()}
+        wide = "\\U" in submitted or len({line.lower() for line in lines}) < len(lines)
+        if not (wide or any(_git_grep_pager_commands(s, find=True) for s, _ in frames)):
+            return False
+        with separate_call_scope():
+            frames = _shell._shell_payload_walk(submitted)
+    found = dict.fromkeys(c for s, _ in frames for c in _git_grep_pager_commands(s))
+    if check is not None:
+        check[0].extend(command for command in found if command not in check[1])
+        check[1].update(found)
+        return False
+    pagers = list(found)
+    token = _IN_PAGER_CHECK.set((pagers, set(pagers), [SUBSTITUTION_BUDGET_CHARS]))
+    try:  # *pagers* grows while the kill check reads the pagers it holds
+        with separate_call_scope():
+            return any(is_kill(command.lower(), raw_text=command) for command in pagers)
+    finally:
+        _IN_PAGER_CHECK.reset(token)
