@@ -16,8 +16,11 @@ import {
   stepsFor,
   viewFor,
   waitExpired,
+  waitingState,
   blockedKey,
+  desktopCheckFailed,
   problemText,
+  privateDesktopReplacesSession,
   SETUP_INSTALL_POLL_MAX_MS,
   SETUP_POLL_MAX_MS,
   type SetupView,
@@ -57,10 +60,11 @@ function StepRail({ doc }: { doc: ComputerUseSetupDoc }) {
 }
 
 /** Desktop facts for Windows and Linux: which session the driver sees, the
- *  Wayland screen-sharing note, and whatever the backend says works differently. */
+ *  Wayland screen-sharing note, and whatever the backend says works differently.
+ *  None where the private desktop stands in for a missing session. */
 function DesktopFacts({ doc }: { doc: ComputerUseSetupDoc }) {
   const showSession = doc.platform === 'windows' || doc.platform === 'linux'
-  if (!showSession && doc.limitations.length === 0) return null
+  if ((!showSession && doc.limitations.length === 0) || privateDesktopReplacesSession(doc)) return null
   return (
     <div className="space-y-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[12.5px]" data-testid="cu-setup-desktop">
       {showSession && (
@@ -92,6 +96,80 @@ function Spinner() {
   return <LoaderCircle size={14} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
 }
 
+/** The heading for each of the private desktop's problems. Literal keys so the
+ *  i18n key checker resolves every one. */
+const PRIVATE_PROBLEM_TITLE_KEY: Record<string, string> = {
+  private_desktop_missing: 'pages.settings.computerUsePrivateDesktop.missing_title',
+  private_desktop_unavailable: 'pages.settings.computerUsePrivateDesktop.unavailable_title',
+  private_desktop_failed: 'pages.settings.computerUsePrivateDesktop.failed_title',
+  // Its reason leads with its step (Start again), so its title is the failed start's.
+  private_desktop_crash_loop: 'pages.settings.computerUsePrivateDesktop.failed_title',
+  private_desktop_stuck: 'pages.settings.computerUsePrivateDesktop.stuck_title',
+}
+
+interface PrivateDesktopViewProps {
+  doc: ComputerUseSetupDoc
+  /** The problem with its next step (`problemText`), or null. */
+  problem: string | null
+  busy: boolean
+  /** The setup action in flight, if any. */
+  pending?: ComputerUseSetupAction
+  run: (action: ComputerUseSetupAction) => void
+  close: () => void
+  checkAgainBtn: ReactNode
+}
+
+/** The view while the private desktop of a Linux gateway with no desktop session
+ *  decides the document: Start, or why it cannot run. It posts only Start; the
+ *  document that answers it, and each read while it starts, is what shows next. */
+function privateDesktopView({ doc, problem, busy, pending, run, close, checkAgainBtn }: PrivateDesktopViewProps): {
+  title: string
+  body: ReactNode
+  actions: ReactNode
+} {
+  const code = doc.problem?.code ?? ''
+  const on = doc.private_desktop !== undefined && doc.private_desktop.state !== 'off'
+  const startBtn = (
+    <Btn type="button" primary onClick={() => run('start_private_desktop')} disabled={busy} busy={pending === 'start_private_desktop'} data-testid="cu-private-start">
+      {i18nT('pages.settings.computerUsePrivateDesktop.start_action')}
+    </Btn>
+  )
+  if (!code) {
+    // The one line the owner must read before Start: who reaches it, and what its apps can.
+    return {
+      title: i18nT('pages.settings.computerUsePrivateDesktop.offer_title'),
+      body: (
+        <p className="m-0" data-testid="cu-private-risk">
+          {i18nT('pages.settings.computerUsePrivateDesktop.offer_risk')}
+        </p>
+      ),
+      actions: startBtn,
+    }
+  }
+  let actions: ReactNode = checkAgainBtn
+  if (code === 'private_desktop_unavailable') {
+    actions = (
+      <Btn type="button" onClick={close}>
+        {i18nT('pages.settings.computerUseSetup.close')}
+      </Btn>
+    )
+  } else if (code === 'private_desktop_crash_loop') {
+    actions = startBtn
+  } else if (code === 'private_desktop_failed' && on) {
+    actions = (
+      <>
+        {checkAgainBtn}
+        {startBtn}
+      </>
+    )
+  }
+  return {
+    title: i18nT(PRIVATE_PROBLEM_TITLE_KEY[code] ?? PRIVATE_PROBLEM_TITLE_KEY.private_desktop_failed),
+    body: <ErrorNotice askAgent message={problem || doc.problem?.message || null} />,
+    actions,
+  }
+}
+
 export interface ComputerUseSetupDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -107,9 +185,9 @@ export interface ComputerUseSetupDialogProps {
  * point loses nothing and reopening it lands on the same step.
  *
  * Two rules this component keeps, each pinned by a test:
- *  - every wait is bounded. A moving state (installing, validating) polls for a
- *    fixed time, then says it is taking longer than expected and offers Check
- *    again. No spinner runs forever;
+ *  - every wait is bounded. A moving state (installing, validating, or the
+ *    private desktop starting or stuck) polls for a fixed time, then says it is
+ *    taking longer than expected and offers Check again. No spinner runs forever;
  *  - "ready" is shown only when the document says `ready`.
  */
 export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerUseSetupDialogProps) {
@@ -127,7 +205,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
 
   const setupQ = useComputerUseSetupQuery({
     enabled: open,
-    refetchInterval: doc => setupPollInterval(doc?.state, sinceRef.current, Date.now()),
+    refetchInterval: doc => setupPollInterval(waitingState(doc), sinceRef.current, Date.now()),
   })
   const actionMut = useComputerUseSetupAction()
   const enableMut = useMutation({
@@ -150,28 +228,32 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   /** True when the view's own body already shows `problem`, so it is not repeated. */
   let bodyShowsProblem = false
   const state = doc?.state
+  const privateState = doc?.private_desktop?.state
+  // The private desktop starting or stuck moves on its own too (`waitingState`).
+  const wait = waitingState(doc)
   const view: SetupView | undefined = doc ? viewFor(doc) : undefined
 
-  // A new state is a new wait.
+  // A new state, the document's or the private desktop's, is a new wait.
   const lastState = useRef<string | undefined>(undefined)
+  const stateKey = state === undefined ? undefined : `${state}/${privateState ?? ''}`
   useEffect(() => {
-    if (state === lastState.current) return
-    lastState.current = state
+    if (stateKey === lastState.current) return
+    lastState.current = stateKey
     const t = Date.now()
     setSince(t)
     setNow(t)
-  }, [state])
+  }, [stateKey])
 
   // Re-render once the current wait's bound passes, so a spinner turns into
   // "taking longer than expected" even though the poll has stopped.
   useEffect(() => {
-    if (!open || !state) return
-    const bound = state === 'installing' ? SETUP_INSTALL_POLL_MAX_MS : SETUP_POLL_MAX_MS
+    if (!open || !wait) return
+    const bound = wait === 'installing' ? SETUP_INSTALL_POLL_MAX_MS : SETUP_POLL_MAX_MS
     const left = since + bound - Date.now()
     if (left <= 0) return
     const timer = window.setTimeout(() => setNow(Date.now()), left + 50)
     return () => window.clearTimeout(timer)
-  }, [open, state, since])
+  }, [open, wait, since])
 
   // Move focus to the view's heading when the view changes, so a keyboard or
   // screen-reader user lands on the new step instead of a button that vanished.
@@ -187,7 +269,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   }, [open, view])
 
   const busy = actionMut.isPending || enableMut.isPending
-  const expired = waitExpired(state, since, now)
+  const expired = waitExpired(wait, since, now)
 
   const run = (action: ComputerUseSetupAction) => {
     setActionError('')
@@ -204,7 +286,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   }
   const checkAgain = () => {
     // A failed desktop check is cleared only by checking again for real.
-    if (!setupQ.isError && doc?.problem?.code === 'verify_failed') {
+    if (!setupQ.isError && desktopCheckFailed(doc)) {
       run('verify')
       return
     }
@@ -329,7 +411,13 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
           <p className="m-0" data-testid="cu-verify-body">
             {i18nT(doc?.driver.kind === 'native' ? 'pages.settings.computerUseSetup.verify_body_native' : 'pages.settings.computerUseSetup.verify_body')}
           </p>
-          {running ? waitingLine(i18nT('pages.settings.computerUseSetup.verify_running')) : expired ? slowLine : null}
+          {running || (state === 'validating' && !expired)
+            ? waitingLine(i18nT('pages.settings.computerUseSetup.verify_running'))
+            : privateState === 'starting' && !expired
+              ? waitingLine(i18nT('pages.settings.computerUsePrivateDesktop.row_starting'))
+              : expired
+                ? slowLine
+                : null}
         </>
       )
       actions = (
@@ -430,6 +518,16 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
         </>
       )
       break
+    case 'private_desktop': {
+      // Its own view: Start where Reset and Restart driver cannot help.
+      if (!doc) break
+      const shown = privateDesktopView({ doc, problem, busy, pending: actionMut.isPending ? actionMut.variables : undefined, run, close, checkAgainBtn })
+      title = shown.title
+      body = shown.body
+      actions = shown.actions
+      bodyShowsProblem = true
+      break
+    }
     default:
       break
   }
@@ -464,7 +562,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
                     <ErrorNotice askAgent message={problem} />
                   </div>
                 )}
-                {doc?.user_action && !doc.problem && !blockedMessage && view !== 'intro' && view !== 'ready' && (
+                {doc?.user_action && !doc.problem && !blockedMessage && view !== 'intro' && view !== 'ready' && view !== 'private_desktop' && (
                   <p className="m-0 text-text" data-testid="cu-setup-user-action">{doc.user_action}</p>
                 )}
                 {specNotRewritten && <AgentSpecNotRewrittenNotice />}

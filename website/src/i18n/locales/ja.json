@@ -16651,6 +16651,21 @@
         "keeps_the_display_on_while_the_agent_drives_your": "エージェントがデスクトップを操作している間と、最後の操作から最大 5 分間、ディスプレイをオンのままにします。",
         "keeps_the_display_on_while_the_agent_drives_your_summary": "スクリーンセーバーと画面ロックの開始も防ぎます。Mac で組織が設定したロックも含みます。"
       },
+      "computerUsePrivateDesktop": {
+        "label": "プライベートデスクトップ",
+        "offer_title": "プライベートデスクトップを開始",
+        "offer_risk": "このコンピューターのこのアカウントだけがアクセスできます。エージェントがそこで開くアプリは、このアカウントのファイルとネットワークを使えます。",
+        "start_action": "プライベートデスクトップを開始",
+        "missing_title": "不足しているプログラムをインストール",
+        "unavailable_title": "ここではプライベートデスクトップを実行できません",
+        "failed_title": "プライベートデスクトップは実行されていません",
+        "stuck_title": "{{productName}} を再起動",
+        "row_running": "実行中。開いているアプリ: {{count}}。",
+        "row_idle": "次のコンピューター使用の呼び出しで開始します。",
+        "row_starting": "開始しています。",
+        "row_not_running": "実行されていません。",
+        "stop_action": "停止してアプリを閉じる"
+      },
       "computerUseSetup": {
         "dialog_title": "コンピューター使用を設定",
         "loading": "設定の状態を読み込んでいます…",
@@ -17513,6 +17528,7 @@
           "hint_deny_all_off": "組み込みのコマンド拒否ルールをすべてオフにします。",
           "hint_deny_rules": "適用されるコマンド拒否ルールを変更します。",
           "hint_computer_use_on": "エージェントがこのコンピューターの画面、キーボード、マウスを操作できるようにします。",
+          "hint_private_desktop_on": "エージェントがサンドボックスの外で、プライベートデスクトップ上のアプリを実行できるようにします。",
           "hint_section": "ファイルのこの部分にはセキュリティ設定が含まれています。",
           "no_key_changes": "設定は変わっていません。ファイルの書式だけが異なります。",
           "truncated": "ここに表示されている以上のキーが変更されています。",

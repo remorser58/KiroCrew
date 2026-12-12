@@ -249,8 +249,19 @@ class ComputerUseService:
         """Whether computer use can run here, and why not if it can't."""
         return self.backend.status()
 
-    def session_refusal(self) -> "str | None":
-        """The backend's refusal for this desktop session, or ``None`` when it has none."""
+    def session_refusal(self, state: "dict | None" = None) -> "str | None":
+        """Why no call can run in this desktop session, or ``None`` when nothing refuses.
+
+        On a Linux gateway with no desktop session, while the keystone *state* (read
+        here when omitted) leaves the private desktop off, that is the offer to start
+        one, under either Linux driver (``private_desktop.offer_refusal``). Otherwise
+        it is the backend's own refusal.
+        """
+        from kiro_crew.computer_use import private_desktop
+
+        offer = private_desktop.offer_refusal(state, self.backend)
+        if offer is not None:
+            return offer
         return self.backend.session_refusal()
 
     def point_click_roles(self) -> frozenset[str]:

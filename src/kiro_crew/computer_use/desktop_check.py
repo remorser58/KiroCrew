@@ -164,11 +164,18 @@ def pick_target(
     return picked[0] if picked else None
 
 
-def run(backend: ComputerUseBackend, cfg: PolicyConfig, *, capture: bool = True) -> CheckOutcome:
+def run(
+    backend: ComputerUseBackend,
+    cfg: PolicyConfig,
+    *,
+    capture: bool = True,
+    no_target: str = ERR_NO_TARGET,
+) -> CheckOutcome:
     """List, pick the permitted windows, read their trees and measure one capture.
 
     *capture* is whether the session claims a capture route; without one only the
-    tree is read. The first window whose tree reads decides the outcome.
+    tree is read. The first window whose tree reads decides the outcome. *no_target*
+    is the detail when no window may be read (the private desktop says its own).
     """
     listed = backend.list_apps()
     if not listed.ok:
@@ -179,7 +186,7 @@ def run(backend: ComputerUseBackend, cfg: PolicyConfig, *, capture: bool = True)
     targets = pick_targets(listed.apps, cfg, verify_anchor=verify_anchor)
     cut_note = _said(listed.text) if listed.text else ""
     if not targets:
-        return CheckOutcome(False, _noted(ERR_NO_TARGET, [cut_note]))
+        return CheckOutcome(False, _noted(no_target, [cut_note]))
     unread: list[CheckOutcome] = []
     for target in targets:
         outcome, tree_read = _check_window(backend, target, capture=capture)

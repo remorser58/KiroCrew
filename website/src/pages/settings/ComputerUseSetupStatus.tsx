@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { SettingsSection, SettingsCard } from '../../components/settings'
 import { ExternalLink } from 'lucide-react'
 import { Badge, Btn, FormSkeleton } from '../../components/ui'
@@ -6,7 +7,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import type { ComputerUsePermissions, ComputerUseSetupDoc } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { useComputerUseSetupAction, useComputerUseSetupQuery } from '../../hooks/useComputerUseSetup'
-import { blockedKey, openSystemSettings, problemText, readinessFor, runsDesktopCheck, sessionKindKey, type Readiness, type SetupPane } from './computerUseSetup'
+import { blockedKey, desktopCheckFailed, openSystemSettings, privateDesktopAsks, privateDesktopPollInterval, privateDesktopReplacesSession, problemText, readinessFor, runsDesktopCheck, sessionKindKey, type Readiness, type SetupPane } from './computerUseSetup'
 
 const READINESS_KEY: Record<Readiness, string> = {
   off: 'pages.settings.computerUseSetup.readiness_off',
@@ -61,12 +62,70 @@ function Row({ label, children, testId }: { label: string; children: React.React
   )
 }
 
+type PrivateDesktopBlock = NonNullable<ComputerUseSetupDoc['private_desktop']>
+
+/** The private desktop row's text for a desktop that is not running yet. */
+const PRIVATE_WAITING_KEY: Partial<Record<PrivateDesktopBlock['state'], string>> = {
+  idle: 'pages.settings.computerUsePrivateDesktop.row_idle',
+  starting: 'pages.settings.computerUsePrivateDesktop.row_starting',
+}
+
+/** Whether the private desktop row is the document's next step: a desktop that waits
+ *  for the next call or is starting, so the card adds no next-step line. The offer's
+ *  Start is a step of its own. */
+function privateDesktopRowIsNextStep(doc: ComputerUseSetupDoc): boolean {
+  const state = doc.private_desktop?.state
+  return state !== undefined && PRIVATE_WAITING_KEY[state] !== undefined && !privateDesktopAsks(doc)
+}
+
+/** The row of a Linux gateway's private desktop while its key is on: what it is doing,
+ *  and Stop, its only action; the document Stop answers with is what shows next. A Stop
+ *  that did not go through offers the agent hand-off where the card's other notices do
+ *  (`handoff`). */
+function PrivateDesktopRow({ doc, handoff = false }: { doc: ComputerUseSetupDoc; handoff?: boolean }) {
+  const actionMut = useComputerUseSetupAction()
+  const block = doc.private_desktop
+  if (!block || block.state === 'off') return null
+  const running = block.state === 'running'
+  const waitingKey = PRIVATE_WAITING_KEY[block.state]
+  const status = running
+    ? i18nT('pages.settings.computerUsePrivateDesktop.row_running', { count: block.apps })
+    : i18nT(waitingKey ?? 'pages.settings.computerUsePrivateDesktop.row_not_running')
+  return (
+    <div className="py-1.5" data-testid="cu-private-row" data-state={block.state}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span className="flex min-w-0 items-center gap-2 text-[13px]">
+          <Badge variant={running ? 'ok' : 'muted'}>{i18nT('pages.settings.computerUsePrivateDesktop.label')}</Badge>
+          <span className="text-muted" data-testid="cu-private-status">{status}</span>
+        </span>
+        <Btn
+          type="button"
+          onClick={() => actionMut.mutate('stop_private_desktop')}
+          disabled={actionMut.isPending}
+          busy={actionMut.isPending}
+          data-testid="cu-private-stop"
+        >
+          {i18nT('pages.settings.computerUsePrivateDesktop.stop_action')}
+        </Btn>
+      </div>
+      <ErrorNotice
+        variant="inline"
+        className="pt-1"
+        askAgent={handoff}
+        testId="cu-private-stop-error"
+        message={actionMut.isError ? i18nT('pages.settings.computerUseSetup.action_failed') : null}
+      />
+    </div>
+  )
+}
+
 /**
  * Settings -> Computer Use, the setup status card: what is ready at a glance,
  * one primary action for whatever is missing, restart for a driver that is
  * installed, and diagnostics folded away.
  *
- * Reads the shared setup document once; the dialog it opens does the polling.
+ * Reads the shared setup document, and again while the private desktop starts
+ * or is stuck (`privateDesktopPollInterval`); the dialog it opens polls the rest.
  * The macOS grant rows read `permissions`, the config payload's out-of-process
  * probe, which the panel's config query re-polls on macOS until both grants
  * settle or its bound runs out.
@@ -94,7 +153,15 @@ export function ComputerUseSetupStatus({
    *  `draftNodes` / `draftWidth` limit drafts. */
   handoff?: boolean
 }) {
-  const setupQ = useComputerUseSetupQuery()
+  // The private desktop's state and when it began, so its poll keeps the dialog's bound.
+  const moving = useRef<{ state?: string; since: number }>({ since: Date.now() })
+  const setupQ = useComputerUseSetupQuery({
+    refetchInterval: d => {
+      const state = d?.private_desktop?.state
+      if (state !== moving.current.state) moving.current = { state, since: Date.now() }
+      return privateDesktopPollInterval(d, moving.current.since, Date.now())
+    },
+  })
   const actionMut = useComputerUseSetupAction()
   const doc = setupQ.data
 
@@ -138,7 +205,7 @@ export function ComputerUseSetupStatus({
         : null
   const canRestart = doc.driver.installed && doc.driver.kind === 'upstream' && doc.state !== 'disabled'
   // Run check exercises the driver's desktop check, where that driver has one.
-  const canVerify = (readiness === 'ready' || doc.problem?.code === 'verify_failed') && runsDesktopCheck(doc)
+  const canVerify = (readiness === 'ready' || desktopCheckFailed(doc)) && runsDesktopCheck(doc)
   // The rows are the last ones read. The More card (`details`) shows no notice: the
   // summary beside it carries it. Hand-off follows `handoff`, as for every notice here.
   const rereadFailed = setupQ.isError && summary ? (
@@ -156,6 +223,7 @@ export function ComputerUseSetupStatus({
           <Row label={i18nT('pages.settings.computerUseSetup.row_status')}>
             <Badge variant={READINESS_VARIANT[readiness]}>{i18nT(READINESS_KEY[readiness])}</Badge>
           </Row>
+          <PrivateDesktopRow doc={doc} handoff={handoff} />
           {problem ? (
             <div className="pt-1" data-testid="cu-status-problem">
               <ErrorNotice variant="inline" askAgent={handoff} message={problem} />
@@ -163,7 +231,7 @@ export function ComputerUseSetupStatus({
           ) : blocked ? (
             <ErrorNotice variant="inline" impact="minor" askAgent={handoff} className="pt-1" testId="cu-status-blocked" message={blocked} />
           ) : (
-            doc.user_action && readiness !== 'ready' && readiness !== 'off' && (
+            doc.user_action && readiness !== 'ready' && readiness !== 'off' && !privateDesktopRowIsNextStep(doc) && (
               <p className="m-0 pt-1 text-[13px] text-text" data-testid="cu-status-user-action">{doc.user_action}</p>
             )
           )}
@@ -236,7 +304,7 @@ export function ComputerUseSetupStatus({
               {i18nT(sessionKindKey(doc.session.kind))}
             </Row>
           )}
-          {doc.limitations.length > 0 && (
+          {doc.limitations.length > 0 && !privateDesktopReplacesSession(doc) && (
             <div className="pt-1 text-[13px]">
               <p className="m-0 text-text">{i18nT('pages.settings.computerUseSetup.limitations_title')}</p>
               <ul className="m-0 list-disc pl-5 text-muted">

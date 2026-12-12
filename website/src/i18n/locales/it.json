@@ -17543,6 +17543,21 @@
         "keeps_the_display_on_while_the_agent_drives_your": "Mantiene lo schermo acceso mentre l'agente controlla il tuo desktop e fino a cinque minuti dopo la sua ultima azione.",
         "keeps_the_display_on_while_the_agent_drives_your_summary": "Impedisce anche l'avvio del salvaschermo e del blocco dello schermo, compreso uno impostato dalla tua organizzazione su un Mac."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Desktop privato",
+        "offer_title": "Avvia un desktop privato",
+        "offer_risk": "Solo questo account del computer può raggiungerlo. Le app che l'agente vi apre possono usare i file e la rete di questo account.",
+        "start_action": "Avvia desktop privato",
+        "missing_title": "Installa i programmi mancanti",
+        "unavailable_title": "Il desktop privato non può funzionare qui",
+        "failed_title": "Il desktop privato non è in esecuzione",
+        "stuck_title": "Riavvia {{productName}}",
+        "row_running": "In esecuzione. App aperte: {{count}}.",
+        "row_idle": "Si avvia con la prossima chiamata di Computer Use.",
+        "row_starting": "Avvio in corso.",
+        "row_not_running": "Non in esecuzione.",
+        "stop_action": "Ferma e chiudi le app"
+      },
       "computerUseSetup": {
         "dialog_title": "Configura Computer Use",
         "loading": "Lettura dello stato della configurazione…",
@@ -18433,6 +18448,7 @@
           "hint_deny_all_off": "Disattiva tutte le regole integrate che bloccano i comandi.",
           "hint_deny_rules": "Cambia quali regole di blocco dei comandi si applicano.",
           "hint_computer_use_on": "Permette agli agenti di controllare schermo, tastiera e mouse di questo computer.",
+          "hint_private_desktop_on": "Permette agli agenti di eseguire app su un desktop privato, fuori dalla loro sandbox.",
           "hint_section": "Questa parte del file contiene impostazioni di sicurezza.",
           "no_key_changes": "Nessuna impostazione è cambiata. È diversa solo la formattazione del file.",
           "truncated": "Sono cambiate più chiavi di quelle elencate qui.",

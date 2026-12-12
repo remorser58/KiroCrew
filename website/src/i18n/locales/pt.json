@@ -17543,6 +17543,21 @@
         "keeps_the_display_on_while_the_agent_drives_your": "Mantém a tela ligada enquanto o agente controla sua área de trabalho e por até cinco minutos após a última ação.",
         "keeps_the_display_on_while_the_agent_drives_your_summary": "Também impede que o protetor de tela e o bloqueio de tela sejam iniciados, incluindo um definido pela sua organização em um Mac."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Área de trabalho privada",
+        "offer_title": "Iniciar uma área de trabalho privada",
+        "offer_risk": "Só esta conta do computador consegue acessá-la. Os apps que o agente abre nela podem usar os arquivos e a rede desta conta.",
+        "start_action": "Iniciar área de trabalho privada",
+        "missing_title": "Instale os programas que faltam",
+        "unavailable_title": "A área de trabalho privada não pode rodar aqui",
+        "failed_title": "A área de trabalho privada não está rodando",
+        "stuck_title": "Reinicie o {{productName}}",
+        "row_running": "Rodando. Apps abertos: {{count}}.",
+        "row_idle": "Inicia na próxima chamada do Computer Use.",
+        "row_starting": "Iniciando.",
+        "row_not_running": "Não está rodando.",
+        "stop_action": "Parar e fechar apps"
+      },
       "computerUseSetup": {
         "dialog_title": "Configurar o Computer Use",
         "loading": "Lendo o status da configuração…",
@@ -18433,6 +18448,7 @@
           "hint_deny_all_off": "Desativa todas as regras integradas que bloqueiam comandos.",
           "hint_deny_rules": "Muda quais regras de bloqueio de comandos se aplicam.",
           "hint_computer_use_on": "Permite que os agentes controlem a tela, o teclado e o mouse deste computador.",
+          "hint_private_desktop_on": "Permite que os agentes executem apps em uma área de trabalho privada, fora do sandbox.",
           "hint_section": "Esta parte do arquivo contém configurações de segurança.",
           "no_key_changes": "Nenhuma configuração mudou. Só a formatação do arquivo é diferente.",
           "truncated": "Mais chaves mudaram do que as listadas aqui.",

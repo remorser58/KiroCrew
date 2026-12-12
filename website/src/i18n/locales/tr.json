@@ -18545,6 +18545,21 @@
         "your_chat_sessions_were_restarted": "Sohbet oturumlarınız yeniden başlatıldı. Mesajlarınız yerinde duruyor.",
         "your_chat_sessions_were_restarted_so_this_takes": "Bunun hemen geçerli olması için sohbet oturumlarınız yeniden başlatıldı. Mesajlarınız yerinde duruyor."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Özel masaüstü",
+        "offer_title": "Özel bir masaüstü başlatın",
+        "offer_risk": "Ona yalnızca bu bilgisayar hesabı erişebilir. Ajanın orada açtığı uygulamalar bu hesabın dosyalarını ve ağını kullanabilir.",
+        "start_action": "Özel masaüstünü başlat",
+        "missing_title": "Eksik programları yükleyin",
+        "unavailable_title": "Özel masaüstü burada çalışamaz",
+        "failed_title": "Özel masaüstü çalışmıyor",
+        "stuck_title": "{{productName}} uygulamasını yeniden başlatın",
+        "row_running": "Çalışıyor. Açık uygulamalar: {{count}}.",
+        "row_idle": "Bir sonraki Bilgisayar Kullanımı çağrısıyla başlar.",
+        "row_starting": "Başlatılıyor.",
+        "row_not_running": "Çalışmıyor.",
+        "stop_action": "Durdur ve uygulamaları kapat"
+      },
       "computerUseSetup": {
         "action_failed": "Bu adım tamamlanamadı. {{productName}} uygulamasının hâlâ çalıştığından emin olun, ardından yeniden deneyin.",
         "blocked_title": "Bu bilgisayardaki bir şey sürücüyü durdurdu",
@@ -20019,6 +20034,7 @@
           "hint_agent_env": "Her ajanın başlarken sahip olduğu ortam değişkenlerini değiştirir.",
           "hint_auto_approve": "Hangi araçların size sormadan çalışacağını değiştirir.",
           "hint_computer_use_on": "Ajanların bu bilgisayarın ekranını, klavyesini ve faresini denetlemesine izin verir.",
+          "hint_private_desktop_on": "Ajanların, korumalı alanlarının dışında, özel bir masaüstünde uygulama çalıştırmasına izin verir.",
           "hint_deny_all_off": "Yerleşik tüm komut reddetme kurallarını kapatır.",
           "hint_deny_rules": "Hangi komut reddetme kurallarının geçerli olacağını değiştirir.",
           "hint_sandbox_changed": "Ajanların korumalı alanla ne kadar sıkı sınırlandığını değiştirir.",

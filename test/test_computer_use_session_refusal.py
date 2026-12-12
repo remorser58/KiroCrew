@@ -5,12 +5,12 @@
 the app is resolved, for every tool but ``computer_end_turn``. Two halves are pinned
 here. The seam itself, against a fake backend that refuses: every desktop tool
 returns the refusal, audited, with nothing sent to the driver. And the Windows
-driver (the native Linux driver and the upstream driver keep the default and refuse
-inside their own calls; the macOS driver's answer is pinned in
-``test_computer_use_session_macos.py``): Session 0 and an unreadable session
-id refuse every tool with the
-exact sentence ``setup`` and ``status()`` show, before any UI Automation, capture or
-``SendInput`` call. Runs on every platform: the Windows fact is injected.
+driver (the upstream driver keeps the default and refuses inside its own calls, and
+so does the native Linux driver unless the private desktop is asked for; the macOS
+driver's answer is pinned in ``test_computer_use_session_macos.py``): Session 0 and
+an unreadable session id refuse every tool with the exact sentence ``setup`` and
+``status()`` show, before any UI Automation, capture or ``SendInput`` call. Runs on
+every platform: the Windows fact is injected.
 """
 
 from __future__ import annotations
@@ -162,10 +162,13 @@ class TestTheSeamRefusesEveryDesktopTool:
 
 class TestNoRefusalChangesNothing:
     def test_every_backend_without_a_session_fact_answers_none(self) -> None:
-        """Only the Windows and macOS drivers answer the question; every other keeps the default."""
+        """The Windows and macOS drivers answer the question, and the native Linux driver
+        only while the private desktop is asked for
+        (``test_computer_use_private_desktop_wiring``); every other keeps the default."""
         assert MacOSBackend.session_refusal is not ComputerUseBackend.session_refusal
-        for cls in (FakeComputerUseBackend, LinuxBackend, CuaBackend):
+        for cls in (FakeComputerUseBackend, CuaBackend):
             assert cls.session_refusal is ComputerUseBackend.session_refusal, cls.__name__
+        assert LinuxBackend(env={"DISPLAY": ":0"}).session_refusal() is None
         assert UnsupportedBackend("x", "y").session_refusal() is None
         assert FakeComputerUseBackend().session_refusal() is None
 

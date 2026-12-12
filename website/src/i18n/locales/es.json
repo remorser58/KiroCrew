@@ -17543,6 +17543,21 @@
         "keeps_the_display_on_while_the_agent_drives_your": "Mantiene la pantalla encendida mientras el agente maneja tu escritorio y hasta cinco minutos después de su última acción.",
         "keeps_the_display_on_while_the_agent_drives_your_summary": "También impide que se inicien el protector de pantalla y el bloqueo de pantalla, incluido uno que configure tu organización en un Mac."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Escritorio privado",
+        "offer_title": "Iniciar un escritorio privado",
+        "offer_risk": "Solo esta cuenta del equipo puede acceder a él. Las apps que el agente abre allí pueden usar los archivos y la red de esta cuenta.",
+        "start_action": "Iniciar escritorio privado",
+        "missing_title": "Instala los programas que faltan",
+        "unavailable_title": "El escritorio privado no puede ejecutarse aquí",
+        "failed_title": "El escritorio privado no está en marcha",
+        "stuck_title": "Reinicia {{productName}}",
+        "row_running": "En marcha. Apps abiertas: {{count}}.",
+        "row_idle": "Se inicia con la próxima llamada de Computer Use.",
+        "row_starting": "Iniciando.",
+        "row_not_running": "No está en marcha.",
+        "stop_action": "Detener y cerrar apps"
+      },
       "computerUseSetup": {
         "dialog_title": "Configurar Computer Use",
         "loading": "Leyendo el estado de la configuración…",
@@ -18433,6 +18448,7 @@
           "hint_deny_all_off": "Desactiva todas las reglas integradas que bloquean comandos.",
           "hint_deny_rules": "Cambia qué reglas de bloqueo de comandos se aplican.",
           "hint_computer_use_on": "Permite que los agentes controlen la pantalla, el teclado y el ratón de este equipo.",
+          "hint_private_desktop_on": "Permite que los agentes ejecuten aplicaciones en un escritorio privado, fuera de su sandbox.",
           "hint_section": "Esta parte del archivo contiene ajustes de seguridad.",
           "no_key_changes": "No cambió ningún ajuste. Solo es distinto el formato del archivo.",
           "truncated": "Cambiaron más claves de las que se muestran aquí.",

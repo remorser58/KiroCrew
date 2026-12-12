@@ -72,6 +72,52 @@ export type SetupView =
   | 'no_desktop'
   | 'unsupported'
   | 'error'
+  | 'private_desktop'
+
+/** The private desktop's problems. Each gets the private desktop's view rather than
+ *  the driver's error view, whose Reset removes the open-source driver's install. */
+const PRIVATE_DESKTOP_PROBLEMS = new Set([
+  'private_desktop_missing',
+  'private_desktop_unavailable',
+  'private_desktop_failed',
+  'private_desktop_crash_loop',
+  'private_desktop_stuck',
+])
+
+function verifyCurrent(doc: ComputerUseSetupDoc): boolean {
+  return doc.steps.some(s => s.id === 'verify' && s.status === 'current')
+}
+
+/** Whether the private desktop decides the view: Start is the next step, or it
+ *  cannot run. Once the next call or the desktop check can start it, the check's
+ *  own views answer, as on any desktop. The offer keeps its view under a refused
+ *  Start's problem: the driver's Install would download the open-source driver on
+ *  a computer with no desktop. */
+export function privateDesktopAsks(doc: ComputerUseSetupDoc): boolean {
+  if (!doc.private_desktop || doc.state === 'disabled') return false
+  if (doc.problem && PRIVATE_DESKTOP_PROBLEMS.has(doc.problem.code)) return true
+  return doc.state === 'not_configured' && !verifyCurrent(doc)
+}
+
+/** Whether the private desktop stands in for the desktop session: its block is in the
+ *  document, it does not run yet, and the host is not refused for good. With the key off
+ *  there is a block only where no desktop session was found, a display forwarded over
+ *  the network included; with the key on the session is the private desktop's own once
+ *  it runs. The session's facts and its advice (start Kiro Crew inside a desktop
+ *  session) are then not shown; a host refused for good keeps them, since that advice is
+ *  the way on, and so does a running private desktop, whose facts they are. */
+export function privateDesktopReplacesSession(doc: ComputerUseSetupDoc): boolean {
+  const block = doc.private_desktop
+  return Boolean(block) && block?.state !== 'running' && doc.problem?.code !== 'private_desktop_unavailable'
+}
+
+/** Problems only a new desktop check clears, so Check again and the card's Run
+ *  check post `verify` rather than read the same failed record again. */
+const CHECK_FAILURES = new Set(['verify_failed', 'private_desktop_no_apps'])
+
+export function desktopCheckFailed(doc: ComputerUseSetupDoc | undefined): boolean {
+  return Boolean(doc?.problem && CHECK_FAILURES.has(doc.problem.code))
+}
 
 /** Map a document to the one view that answers it. Total over the contract's
  *  states. The backend reports Session 0 and a missing desktop (macOS, Windows
@@ -79,6 +125,7 @@ export type SetupView =
  *  instead of "the driver is not answering", whose Restart driver cannot fix a
  *  missing session (and does nothing at all for the built-in driver). */
 export function viewFor(doc: ComputerUseSetupDoc): SetupView {
+  if (privateDesktopAsks(doc)) return 'private_desktop'
   switch (doc.state) {
     case 'disabled':
       return 'intro'
@@ -86,7 +133,7 @@ export function viewFor(doc: ComputerUseSetupDoc): SetupView {
       // Installed but never checked: the backend reports not_configured with
       // the verify step current, and the answer is Run check, not another
       // download.
-      return doc.steps.some(s => s.id === 'verify' && s.status === 'current') ? 'verify' : 'install'
+      return verifyCurrent(doc) ? 'verify' : 'install'
     case 'installing':
       return 'installing'
     case 'install_failed':
@@ -195,6 +242,27 @@ export function setupPollInterval(
 export function waitExpired(state: ComputerUseSetupState | undefined, since: number, now: number): boolean {
   if (state === undefined || !MOVING_STATES.has(state)) return false
   return now - since >= waitBound(state)
+}
+
+/** Private desktop states the gateway leaves on its own: a start ends running or
+ *  failed, and a stuck desktop clears once the programs it could not stop end. */
+const PRIVATE_MOVING_STATES = new Set<string>(['starting', 'stuck'])
+
+export function privateDesktopMoving(doc: ComputerUseSetupDoc | undefined): boolean {
+  const state = doc?.private_desktop?.state
+  return state !== undefined && PRIVATE_MOVING_STATES.has(state)
+}
+
+/** The state whose poll and bound a view waits on: the document's own, or
+ *  `validating` while the private desktop moves on its own. */
+export function waitingState(doc: ComputerUseSetupDoc | undefined): ComputerUseSetupState | undefined {
+  return privateDesktopMoving(doc) ? 'validating' : doc?.state
+}
+
+/** The card's poll: only while the private desktop moves on its own, with the
+ *  dialog's interval and bound; the dialog polls every other wait. */
+export function privateDesktopPollInterval(doc: ComputerUseSetupDoc | undefined, since: number, now: number): number | false {
+  return privateDesktopMoving(doc) ? setupPollInterval(waitingState(doc), since, now) : false
 }
 
 /** Settings panel readiness summary. */

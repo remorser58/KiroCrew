@@ -17097,6 +17097,21 @@
         "keeps_the_display_on_while_the_agent_drives_your": "Hält den Bildschirm eingeschaltet, während der Agent deinen Desktop bedient, und bis zu fünf Minuten nach seiner letzten Aktion.",
         "keeps_the_display_on_while_the_agent_drives_your_summary": "Verhindert auch, dass Bildschirmschoner und Bildschirmsperre starten, auch eine, die deine Organisation auf einem Mac festlegt."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Privater Desktop",
+        "offer_title": "Privaten Desktop starten",
+        "offer_risk": "Nur dieses Computerkonto kann ihn erreichen. Apps, die der Agent dort öffnet, können die Dateien und das Netzwerk dieses Kontos nutzen.",
+        "start_action": "Privaten Desktop starten",
+        "missing_title": "Installiere die fehlenden Programme",
+        "unavailable_title": "Der private Desktop kann hier nicht laufen",
+        "failed_title": "Der private Desktop läuft nicht",
+        "stuck_title": "{{productName}} neu starten",
+        "row_running": "Läuft. Offene Apps: {{count}}.",
+        "row_idle": "Startet mit dem nächsten Computer-Use-Aufruf.",
+        "row_starting": "Wird gestartet.",
+        "row_not_running": "Läuft nicht.",
+        "stop_action": "Beenden und Apps schließen"
+      },
       "computerUseSetup": {
         "dialog_title": "Computer Use einrichten",
         "loading": "Einrichtungsstatus wird gelesen…",
@@ -17973,6 +17988,7 @@
           "hint_deny_all_off": "Schaltet alle integrierten Regeln aus, die Befehle sperren.",
           "hint_deny_rules": "Ändert, welche Regeln zum Sperren von Befehlen gelten.",
           "hint_computer_use_on": "Lässt Agents Bildschirm, Tastatur und Maus dieses Computers steuern.",
+          "hint_private_desktop_on": "Lässt Agents Apps auf einem privaten Desktop außerhalb ihrer Sandbox ausführen.",
           "hint_section": "Dieser Teil der Datei enthält Sicherheitseinstellungen.",
           "no_key_changes": "Keine Einstellung wurde geändert. Nur die Formatierung der Datei ist anders.",
           "truncated": "Es wurden mehr Schlüssel geändert, als hier aufgeführt sind.",
