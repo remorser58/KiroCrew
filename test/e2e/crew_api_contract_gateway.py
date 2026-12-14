@@ -118,6 +118,19 @@ class Gateway:
         )
         return str(json.loads(minted.body)["token"])
 
+    def owner_as_dashboard(self, method: str, target: str) -> Reply:
+        """A call as the owner's dashboard page makes it: the session in the session cookie.
+
+        ``/api/*`` routes read no ``Authorization`` header, so a read compared across
+        an ``/api/*`` route and a Crew API route goes through the cookie on this side.
+        """
+        headers = {"Cookie": f"mc_token_{self._handle.port}={self._owner}", "Origin": self.origin}
+        return self._http(method, target, headers=headers)
+
+    def owner_call(self, method: str, target: str, payload: Any = None) -> Reply:
+        """A Crew API call as the owner, with the owner's session as its bearer token."""
+        return self._owner_call(method, target, payload)
+
     def _owner_call(self, method: str, target: str, payload: Any = None) -> Reply:
         headers = {"Authorization": f"Bearer {self._owner}"}
         if payload is not None:

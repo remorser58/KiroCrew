@@ -901,6 +901,9 @@ class TestInlinePayloadNamesTheMintSurface:
                 "writes a held chat.turn.completed line of ids to the instance streams;"
                 " returns None"
             ),
+            # ``slot_chat_ids``: the same purpose-derived key names the chats on the
+            # dashboard's own slot rows.
+            "stamp_pass": "sets the chat list's ids on the slot rows it is given; returns None",
         }
         misses = []
         for mod in seeds:

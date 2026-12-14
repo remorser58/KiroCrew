@@ -139,7 +139,8 @@
             "subagents_running_routed": false,
             "subagents_queued": 0,
             "parent": null,
-            "crew_mode_root": false
+            "crew_mode_root": false,
+            "chat_id": "<chat_id:1>"
           }
         ],
         "yolo": false,
@@ -417,7 +418,8 @@
             "subagents_running_routed": false,
             "subagents_queued": 0,
             "parent": null,
-            "crew_mode_root": false
+            "crew_mode_root": false,
+            "chat_id": "<chat_id:1>"
           }
         ],
         "yolo": false,

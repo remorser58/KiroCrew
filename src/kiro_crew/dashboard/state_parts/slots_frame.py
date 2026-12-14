@@ -1274,6 +1274,9 @@ def _finish_rows(
         _attach_crew_work(self, out)
     except Exception:  # pragma: no cover - a summary fault must cost the summary only
         logger.warning("Crew Mode work summaries not attached", exc_info=True)
+    from kiro_crew.dashboard.slot_chat_ids import stamp_pass
+
+    stamp_pass(out, self._slots, str(getattr(self, "owner_id", "") or ""))
     if dashboard_user or include_check_status:
         # Slack code channel badge: a person's dashboard only, never the bare
         # list (SSE, app tokens). See slack/code_channels/dashboard_view.py.
