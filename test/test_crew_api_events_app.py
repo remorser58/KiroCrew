@@ -272,10 +272,10 @@ async def test_a_conversation_stream_needs_conversations_read(
     assert conversations.events.waits == {}
 
 
-@pytest.mark.parametrize("scopes", [READER, *OTHER_CLASSES])
+@pytest.mark.parametrize("scopes", [READER, "instance:read"])
 @pytest.mark.parametrize("sse", [{}, SSE])
 @pytest.mark.asyncio
-async def test_an_app_without_chats_list_is_refused_its_instance_stream(
+async def test_an_app_without_chats_list_or_bots_wake_is_refused_its_instance_stream(
     client, monkeypatch, scopes, sse
 ) -> None:
     conversations = client.app[CONVERSATIONS_KEY]
@@ -286,7 +286,7 @@ async def test_an_app_without_chats_list_is_refused_its_instance_stream(
     monkeypatch.setattr(events, "_instance_stream", _no_read)
     response, body = await _get(client, {**_as_grant(scopes=scopes), **sse}, since=0, wait=30)
     error = _contract_error(response, body, 403, "insufficient_scope")
-    assert error["message"] == "needs chats:list"
+    assert error["message"] == "needs chats:list or bots:wake"
     assert conversations.events.waits == {}
 
 
@@ -319,6 +319,89 @@ async def test_a_chat_list_app_reads_its_own_instance_stream_alone(client) -> No
     assert [e["data"]["turn"] for e in owners["events"]] == [1, 2, 3]
     # One event, one id, in every stream it is written to.
     assert mine["events"][1]["event_id"] == theirs["events"][1]["event_id"]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_app_reads_the_ends_of_its_own_wakes_alone(client) -> None:
+    log = client.app[CONVERSATIONS_KEY].instance
+    for key, ref in ((GRANT, "m1"), (OTHER_GRANT, "m2"), (events.OWNER_STREAM, "m3")):
+        log.announce(
+            "bot.turn.completed", None, keys=(key,), bot="writer", wake_ref=ref, result="completed"
+        )
+    response, mine = await _get(client, _as_grant(scopes="bots:wake"), since=0)
+    assert response.status == 200
+    assert [(e["type"], e["data"]) for e in mine["events"]] == [
+        ("bot.turn.completed", {"bot": "writer", "wake_ref": "m1", "result": "completed"})
+    ]
+    assert mine["events"][0]["conversation"] is None
+
+
+def _one_of_each_type(client) -> None:
+    log = client.app[CONVERSATIONS_KEY].instance
+    _chat_turn(client, events.OWNER_STREAM, GRANT, turn=1)
+    log.announce(
+        "bot.turn.completed", None, keys=(GRANT,), bot="writer", wake_ref="m1", result="completed"
+    )
+
+
+@pytest.mark.parametrize("kind", sorted(events.INSTANCE_EVENT_SCOPES))
+@pytest.mark.parametrize("sse", [{}, SSE])
+@pytest.mark.asyncio
+async def test_a_token_is_sent_only_the_instance_event_types_of_the_scopes_it_holds(
+    client, kind, sse
+) -> None:
+    # A token refreshed down to one scope reads a stream its grant filled for both.
+    _one_of_each_type(client)
+    scope = events.INSTANCE_EVENT_SCOPES[kind]
+    others = [s for s in events.INSTANCE_SCOPES if s != scope]
+    for held, sent in (
+        (scope, [kind]),
+        (" ".join([scope, *others]), sorted(events.INSTANCE_EVENT_SCOPES)),
+    ):
+        if sse:
+            response = await client.get(
+                PATH, params={"since": "0"}, headers={**_as_grant(scopes=held), **SSE}
+            )
+            assert response.status == 200, await response.text()
+            stream = _Stream(response)
+            assert await stream.frame() == "id: 0"
+            seen = [(await stream.frame()) for _ in sent]
+            assert (
+                sorted(
+                    next(line for line in frame.splitlines() if line.startswith("event: "))[7:]
+                    for frame in seen
+                )
+                == sent
+            )
+            response.close()
+        else:
+            response, page = await _get(client, _as_grant(scopes=held), since=0)
+            assert response.status == 200
+            assert sorted(e["type"] for e in page["events"]) == sent
+    # Without either scope the stream is refused, whatever else the token holds.
+    response, body = await _get(client, _as_grant(scopes="conversations:read"), since=0)
+    _contract_error(response, body, 403, "insufficient_scope")
+
+
+@pytest.mark.asyncio
+async def test_events_of_types_a_token_lacks_move_its_cursor_and_has_more(client) -> None:
+    for turn in range(1, 4):
+        _chat_turn(client, events.OWNER_STREAM, GRANT, turn=turn)
+    log = client.app[CONVERSATIONS_KEY].instance
+    for ref in ("m1", "m2"):
+        log.announce(
+            "bot.turn.completed", None, keys=(GRANT,), bot="w", wake_ref=ref, result="completed"
+        )
+    as_waker = _as_grant(scopes="bots:wake")
+
+    response, page = await _get(client, as_waker, since=0, limit=1)
+    assert [(e["seq"], e["data"]["wake_ref"]) for e in page["events"]] == [(4, "m1")]
+    assert page["has_more"] is True and page["latest_seq"] == 5
+    response, page = await _get(client, as_waker, since=4, limit=1)
+    assert [(e["seq"], e["data"]["wake_ref"]) for e in page["events"]] == [(5, "m2")]
+    assert page["has_more"] is False
+    response, page = await _get(client, _as_grant(scopes="chats:list"), since=3, limit=5)
+    assert (page["events"], page["has_more"]) == ([], False)
 
 
 @pytest.mark.asyncio

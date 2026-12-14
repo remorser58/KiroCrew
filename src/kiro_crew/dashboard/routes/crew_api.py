@@ -31,7 +31,8 @@ grant alone.
 grant and answers a first-party session 404 (``crew_api_grant_self``).
 ``/v1/crew/bots`` serves a verified app credential the Bots of its grant and the
 machine owner every Bot (``crew_api_bots``). ``/v1/crew/bots/{bot_id}/goals`` and
-``/v1/crew/bots/{bot_id}/reports`` read one of those Bots (``crew_api_bot_goals``).
+``/v1/crew/bots/{bot_id}/reports`` read one of those Bots (``crew_api_bot_goals``), and
+``/v1/crew/bots/{bot_id}/wake`` wakes one (``crew_api_bot_wake``).
 ``/v1/crew/artifacts`` creates and lists artifacts and ``/v1/crew/artifacts/{artifact_id}``
 reads one, for the machine owner and for an app credential, which sees only what its
 own grant created (``crew_api_artifacts``). ``PATCH`` and ``DELETE`` of one artifact and
@@ -68,6 +69,7 @@ from kiro_crew.dashboard.crew_api_artifacts import (
     api_artifact_read,
 )
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
+from kiro_crew.dashboard.crew_api_bot_wake import api_bot_wake
 from kiro_crew.dashboard.crew_api_bots import api_bots
 from kiro_crew.dashboard.crew_api_chat_names import PATH as CHATS_PATH
 from kiro_crew.dashboard.crew_api_chat_turn_events import open_chat_turn_streams
@@ -176,6 +178,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/v1/crew/bots", api_bots)
     app.router.add_get("/v1/crew/bots/{bot_id}/goals", api_bot_goals)
     app.router.add_get("/v1/crew/bots/{bot_id}/reports", api_bot_reports)
+    app.router.add_post("/v1/crew/bots/{bot_id}/wake", api_bot_wake)
     app.router.add_get(CHATS_PATH, api_chats)
     app.router.add_get("/v1/crew/artifacts", api_artifact_list)
     app.router.add_post("/v1/crew/artifacts", api_artifact_create)
